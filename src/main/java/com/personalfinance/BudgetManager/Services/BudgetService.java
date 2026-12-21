@@ -1,5 +1,8 @@
 package com.personalfinance.BudgetManager.Services;
 
+import com.personalfinance.BudgetManager.DTO.PlanningDTO.BudgetSummary;
+import com.personalfinance.BudgetManager.DTO.PlanningDTO.Suggestions;
+import com.personalfinance.BudgetManager.Repositories.FinancialAnalyticsRepository;
 import com.personalfinance.BudgetManager.DTO.BudgetDTO;
 import com.personalfinance.BudgetManager.DTO.CreateBudgetRequest;
 import com.personalfinance.BudgetManager.DTO.UpdateBudgetRequest;
@@ -29,13 +32,16 @@ public class BudgetService {
     static final BigDecimal WARNING_THRESHOLD = new BigDecimal("80");
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
+    private final FinancialAnalyticsRepository analytics;
     private final BudgetRepository budgetRepository;
     private final CategoryRepository categoryRepository;
     private final TransactionRepository transactionRepository;
     private final UserRepository userRepository;
 
     public BudgetService(BudgetRepository budgetRepository, CategoryRepository categoryRepository,
-                         TransactionRepository transactionRepository, UserRepository userRepository) {
+                         TransactionRepository transactionRepository, UserRepository userRepository,
+                         FinancialAnalyticsRepository analytics) {
+        this.analytics = analytics;
         this.budgetRepository = budgetRepository;
         this.categoryRepository = categoryRepository;
         this.transactionRepository = transactionRepository;
@@ -60,12 +66,38 @@ public class BudgetService {
         return result;
     }
 
+    @Transactional(readOnly = true)
+    public BudgetSummary summary(Long userId, Integer month, Integer year, String currency) {
+        LocalDate today = LocalDate.now();
+        YearMonth selected = period(month, year);
+        String code = PlanningCurrency.require(currency);
+        List<BudgetDTO> rows = getBudgets(userId, selected.getMonthValue(), selected.getYear());
+        Map<Long, BigDecimal> booked = selected.equals(YearMonth.from(today))
+                && rows.stream().anyMatch(b -> code.equalsIgnoreCase(b.currency()))
+                ? spentByCategory(userId, code, selected.atDay(1), today) : Map.of();
+        return BudgetPlanning.summary(rows, code, selected, today, booked);
+    }
+
+    @Transactional(readOnly = true)
+    public Suggestions suggestions(Long userId, Integer month, Integer year, String currency) {
+        YearMonth selected = period(month, year);
+        String code = PlanningCurrency.require(currency);
+        User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
+        var rows = analytics.comparison(CategoryService.groupIds(user), code,
+                selected.minusMonths(3).atDay(1), selected.atEndOfMonth(), CategoryType.EXPENSE);
+        Set<Long> budgeted = new HashSet<>();
+        for (Budget budget : budgetRepository.findAllForUser(userId)) {
+            if (code.equalsIgnoreCase(budget.getCurrency())) budgeted.add(budget.getCategory().getId());
+        }
+        return new Suggestions(code, selected.getMonthValue(), selected.getYear(),
+                BudgetPlanning.suggestions(rows, selected, budgeted));
+    }
+
     @Transactional
     public BudgetDTO createBudget(Long userId, CreateBudgetRequest request) {
         User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
         Category category = categoryRepository.findById(request.categoryId())
                 .orElseThrow(() -> new CategoryException(request.categoryId()));
-        // Kategoria cudzej grupy jest dla użytkownika niewidoczna, więc „nie istnieje” (404).
         if (!category.isSystem()
                 && (category.getGroup() == null || !UserGroupService.isMember(user, category.getGroup()))) {
             throw new CategoryException(request.categoryId());
@@ -108,10 +140,6 @@ public class BudgetService {
         return toDTO(budget, spent, now);
     }
 
-    /**
-     * Wydane w kategoriach: wszystkie wydatki na kontach grup użytkownika (także partnera ze wspólnego
-     * konta), bo kategoria należy do grupy, a budżet pilnuje wydatków domu, nie tylko własnych.
-     */
     private Map<Long, BigDecimal> spentByCategory(Long userId, String currency, LocalDate start, LocalDate end) {
         User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
         Map<Long, BigDecimal> spent = new HashMap<>();
@@ -126,11 +154,7 @@ public class BudgetService {
         BigDecimal amount = budget.getAmount();
         BigDecimal percent = amount.signum() == 0 ? BigDecimal.ZERO
                 : spent.multiply(HUNDRED).divide(amount, 1, RoundingMode.HALF_UP);
-        // status liczony bez zaokrąglenia (79,99% to jeszcze OK)
-        BigDecimal scaledSpent = spent.multiply(HUNDRED);
-        String status = amount.signum() == 0 ? (spent.signum() > 0 ? "EXCEEDED" : "OK")
-                : scaledSpent.compareTo(amount.multiply(HUNDRED)) > 0 ? "EXCEEDED"
-                : scaledSpent.compareTo(amount.multiply(WARNING_THRESHOLD)) >= 0 ? "WARNING" : "OK";
+        String status = BudgetPlanning.status(spent, amount);
         Category category = budget.getCategory();
         return new BudgetDTO(budget.getId(), category.getId(), category.getName(), category.getColor(),
                 amount, budget.getCurrency(), period.getMonthValue(), period.getYear(),
@@ -142,9 +166,8 @@ public class BudgetService {
     }
 
     private static YearMonth period(Integer month, Integer year) {
-        if (month == null || year == null) {
-            return YearMonth.now();
-        }
+        if (month == null && year == null) return YearMonth.now();
+        if (month == null || year == null) throw new IllegalArgumentException("Podaj miesiąc i rok.");
         if (month < 1 || month > 12 || year < 2000 || year > 2100) {
             throw new IllegalArgumentException("Invalid month or year");
         }

@@ -26,6 +26,10 @@ public class CumulativeReportDTO {
 
     private BigDecimal theoreticalNetIncome;
 
+    public BigDecimal getSavingsRate() {
+        return FinancialAnalyticsDTO.percent(theoreticalNetIncome, totalIncome);
+    }
+
     private LocalDate balanceDate;
     private String balanceCurrency;
     private BigDecimal totalBalanceAtDate;

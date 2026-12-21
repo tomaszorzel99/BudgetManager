@@ -1,5 +1,6 @@
 package com.personalfinance.BudgetManager.Services;
 
+import com.personalfinance.BudgetManager.DTO.PlanningDTO;
 import com.personalfinance.BudgetManager.DTO.CreateSavingsGoalRequest;
 import com.personalfinance.BudgetManager.DTO.GoalContributionRequest;
 import com.personalfinance.BudgetManager.DTO.SavingsGoalDTO;
@@ -20,14 +21,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 
 @Service
 public class SavingsGoalService {
 
-    private static final BigDecimal HUNDRED = new BigDecimal("100");
     private static final String DEFAULT_COLOR = "#14A36B";
 
     private final SavingsGoalRepository goalRepository;
@@ -43,8 +42,18 @@ public class SavingsGoalService {
 
     @Transactional(readOnly = true)
     public List<SavingsGoalDTO> getGoals(Long userId) {
-        LocalDate today = LocalDate.now();
-        return goalRepository.findAllForUser(userId).stream().map(g -> toDTO(g, today)).toList();
+        User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
+        return GoalPlanning.calculate(goalRepository.findAllForUser(userId), CategoryService.groupIds(user), LocalDate.now());
+    }
+
+    @Transactional(readOnly = true)
+    public PlanningDTO.Goals summary(Long userId, String currency) {
+        String code = PlanningCurrency.require(currency);
+        return GoalPlanning.summary(getGoals(userId), code);
+    }
+
+    private SavingsGoalDTO recalculated(Long userId, SavingsGoal goal) {
+        return getGoals(userId).stream().filter(g -> g.id().equals(goal.getId())).findFirst().orElseThrow();
     }
 
     @Transactional
@@ -65,7 +74,7 @@ public class SavingsGoalService {
             goal.setCurrency(request.currency() == null || request.currency().isBlank()
                     ? "PLN" : request.currency().toUpperCase(Locale.ROOT));
         }
-        return toDTO(goalRepository.save(goal), LocalDate.now());
+        return recalculated(userId, goalRepository.save(goal));
     }
 
     @Transactional
@@ -80,10 +89,13 @@ public class SavingsGoalService {
             goal.setAccount(null);
         } else if (request.accountId() != null) {
             Account account = accessibleAccount(request.accountId(), userId);
+            if (goal.getSavedAmount().signum() > 0 && !goal.getCurrency().equalsIgnoreCase(account.getCurrency())) {
+                throw new IllegalArgumentException("Konto musi mieć tę samą walutę co ręczne wpłaty celu.");
+            }
             goal.setAccount(account);
             goal.setCurrency(account.getCurrency().toUpperCase(Locale.ROOT));
         }
-        return toDTO(goal, LocalDate.now());
+        return recalculated(userId, goal);
     }
 
     @Transactional
@@ -100,7 +112,7 @@ public class SavingsGoalService {
             throw new IllegalArgumentException("Cannot withdraw more than saved for this goal");
         }
         goal.setSavedAmount(saved);
-        return toDTO(goal, LocalDate.now());
+        return recalculated(userId, goal);
     }
 
     @Transactional
@@ -119,40 +131,13 @@ public class SavingsGoalService {
                 .noneMatch(member -> member.getId().equals(userId))) {
             throw new AccessDeniedException("No access to this account");
         }
-        if (account.isLiability()) {
-            throw new IllegalArgumentException("A savings goal cannot be linked to a loan account");
+        if (account.isLiability() || account.isProperty()) {
+            throw new IllegalArgumentException("Wybierz konto pieniężne do śledzenia celu.");
         }
         return account;
     }
 
     private static BigDecimal scale(BigDecimal v) {
         return v.setScale(2, RoundingMode.HALF_UP);
-    }
-
-    static SavingsGoalDTO toDTO(SavingsGoal goal, LocalDate today) {
-        Account account = goal.getAccount();
-        BigDecimal current = account != null && account.getDeletedAt() == null ? account.getBalance() : goal.getSavedAmount();
-        if (current == null) current = BigDecimal.ZERO;
-        BigDecimal target = goal.getTargetAmount();
-        BigDecimal remaining = target.subtract(current).max(BigDecimal.ZERO);
-        BigDecimal percent = target.signum() == 0 ? HUNDRED
-                : current.max(BigDecimal.ZERO).multiply(HUNDRED).divide(target, 1, RoundingMode.HALF_UP);
-        boolean completed = current.compareTo(target) >= 0;
-
-        Integer monthsLeft = null;
-        BigDecimal monthlyNeeded = null;
-        if (goal.getTargetDate() != null) {
-            long months = ChronoUnit.MONTHS.between(today.withDayOfMonth(1), goal.getTargetDate().withDayOfMonth(1));
-            monthsLeft = (int) Math.max(0, months);
-            if (!completed) {
-                monthlyNeeded = monthsLeft > 0
-                        ? remaining.divide(BigDecimal.valueOf(monthsLeft), 2, RoundingMode.UP)
-                        : remaining;
-            }
-        }
-        return new SavingsGoalDTO(goal.getId(), goal.getName(), target, goal.getSavedAmount(), current, remaining,
-                percent, goal.getCurrency(), goal.getTargetDate(), monthsLeft, monthlyNeeded,
-                account != null ? account.getId() : null, account != null ? account.getName() : null,
-                goal.getColor(), completed, goal.getCreatedAt());
     }
 }

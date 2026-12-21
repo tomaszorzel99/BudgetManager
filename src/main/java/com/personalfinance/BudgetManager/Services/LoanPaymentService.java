@@ -21,11 +21,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Spłaty kredytu. Jedna spłata to w jednej transakcji bazy: przelew kapitału z konta płatnika
- * na konto kredytu, wydatek na odsetki (po dopłacie) i wydatek na opłaty, oraz wiersz
- * {@link LoanPayment}, który je łączy. Edycja i usunięcie też idą tędy, żeby części się nie rozjechały.
- */
 @Service
 public class LoanPaymentService {
 
@@ -56,8 +51,6 @@ public class LoanPaymentService {
         this.userRepository = userRepository;
         this.loanService = loanService;
     }
-
-    // ---------------------------------------------------------------- zapis, edycja, usunięcie
 
     @Transactional
     public LoanPaymentDTO record(Long userId, Long loanId, LoanPaymentRequest request) {
@@ -132,12 +125,41 @@ public class LoanPaymentService {
         return result;
     }
 
-    // ---------------------------------------------------------------- podpowiedź
+    public record RepaymentTotals(BigDecimal principalAmount, BigDecimal interestPaid,
+                                  BigDecimal subsidyAmount, BigDecimal feeAmount, BigDecimal payerAmount) {}
+    public record PaymentHistory(List<LoanPaymentDTO> payments, RepaymentTotals totals) {}
 
-    /**
-     * Podpowiedź kwot na dany dzień. Bez daty: rata na najbliższy termin po ostatniej racie
-     * (albo od dziś), nadpłata na dziś.
-     */
+    @Transactional(readOnly = true)
+    public PaymentHistory history(Long userId, Long loanId, LocalDate from, LocalDate to) {
+        if (from != null && to != null && to.isBefore(from)) {
+            throw new IllegalArgumentException("Invalid date range");
+        }
+        List<LoanPaymentDTO> rows = list(userId, loanId, from, to);
+        BigDecimal principal = BigDecimal.ZERO, interest = BigDecimal.ZERO, subsidy = BigDecimal.ZERO,
+                fee = BigDecimal.ZERO, paid = BigDecimal.ZERO;
+        for (LoanPaymentDTO row : rows) {
+            if (!row.kind().isRepayment()) continue;
+            principal = principal.add(row.principalAmount());
+            interest = interest.add(row.interestPaid());
+            subsidy = subsidy.add(row.subsidyAmount());
+            fee = fee.add(row.feeAmount());
+            paid = paid.add(row.payerAmount());
+        }
+        return new PaymentHistory(rows, new RepaymentTotals(principal, interest, subsidy, fee, paid));
+    }
+
+    public record PaymentPreview(BigDecimal principalAmount, BigDecimal subsidyAmount, BigDecimal expense,
+                                 BigDecimal payerAmount) {}
+
+    @Transactional(readOnly = true)
+    public PaymentPreview preview(Long userId, Long loanId, LoanPaymentRequest request) {
+        Loan loan = activeLoan(userId, loanId);
+        payerAccount(request.payerAccountId(), userId, loan);
+        Amounts a = Amounts.of(request, loan);
+        return new PaymentPreview(a.principal(), a.subsidy(), a.interestPaid().add(a.fee()),
+                a.payerAmount(request.kind()));
+    }
+
     @Transactional(readOnly = true)
     public LoanPaymentSuggestionDTO suggest(Long userId, Long loanId, LoanPaymentKind kind, LocalDate date) {
         Loan loan = ownedLoan(userId, loanId);
@@ -166,10 +188,6 @@ public class LoanPaymentService {
                 k == LoanPaymentKind.OVERPAYMENT ? loan.getOverpaymentStrategy() : null);
     }
 
-    /**
-     * Część kapitałowa ostatniej raty, jeśli nadal obowiązuje: przy racie malejącej jest stała,
-     * dopóki nadpłata ze strategią „niższa rata” nie przeliczy jej od nowa (wtedy null).
-     */
     public static BigDecimal currentInstallmentPrincipal(List<LoanPayment> newestFirst) {
         for (LoanPayment p : newestFirst) {
             if (p.getKind() == LoanPaymentKind.OVERPAYMENT && p.getStrategy() == OverpaymentStrategy.REDUCE_INSTALLMENT) {
@@ -194,13 +212,6 @@ public class LoanPaymentService {
                 .orElse(loan.nextPaymentDate(today));
     }
 
-
-    // ---------------------------------------------------------------- wyrównanie do wyciągu
-
-    /**
-     * Ustawia dług na kwotę z wyciągu. Dług mniejszy niż w aplikacji: korekta na koncie kredytu.
-     * Dług większy: wydatek „Prowizje i opłaty” doliczony do kredytu (np. skapitalizowane opłaty).
-     */
     @Transactional
     public LoanDTO reconcile(Long userId, Long loanId, ReconcileLoanRequest request) {
         Loan loan = activeLoan(userId, loanId);
@@ -236,9 +247,6 @@ public class LoanPaymentService {
         return loanService.getLoan(userId, loanId);
     }
 
-    // ---------------------------------------------------------------- części spłaty
-
-    /** Kwoty spłaty po walidacji, zaokrąglone do grosza. */
     record Amounts(BigDecimal principal, BigDecimal interest, BigDecimal subsidy, BigDecimal fee) {
 
         static Amounts of(LoanPayment p) {
@@ -246,8 +254,27 @@ public class LoanPaymentService {
         }
 
         static Amounts of(LoanPaymentRequest r, Loan loan) {
-            Amounts a = new Amounts(money(r.principalAmount()), money(r.interestAmount()),
-                    money(r.subsidyAmount()), money(r.feeAmount()));
+            BigDecimal principal = money(r.principalAmount());
+            BigDecimal interest = money(r.interestAmount());
+            BigDecimal fee = money(r.feeAmount());
+            BigDecimal subsidy = money(r.subsidyAmount());
+            if (r.statementAmount() != null) {
+                if (!r.kind().isRepayment()) {
+                    throw new IllegalArgumentException("Kwota z wyciągu dotyczy tylko spłat.");
+                }
+                BigDecimal derived = principal.add(interest).add(fee).subtract(r.statementAmount());
+                if (derived.signum() < 0) {
+                    throw new IllegalArgumentException("Kwota z wyciągu przekracza sumę kapitału, odsetek i opłat. Sprawdź prowizje.");
+                }
+                if (derived.compareTo(interest) > 0) {
+                    throw new IllegalArgumentException("Kwota z wyciągu jest niższa od sumy kapitału i opłat.");
+                }
+                if (r.subsidyAmount() != null && derived.compareTo(subsidy) != 0) {
+                    throw new IllegalArgumentException("Dopłata nie zgadza się z kwotą z wyciągu.");
+                }
+                subsidy = money(derived);
+            }
+            Amounts a = new Amounts(principal, interest, subsidy, fee);
             if (a.subsidy.compareTo(a.interest) > 0) {
                 throw new IllegalArgumentException("Subsidy cannot exceed the interest");
             }
@@ -280,25 +307,18 @@ public class LoanPaymentService {
         BigDecimal interestPaid() {
             return interest.subtract(subsidy);
         }
+
+        BigDecimal payerAmount(LoanPaymentKind kind) {
+            return kind.isRepayment() ? principal.add(interestPaid()).add(fee) : principal.subtract(fee);
+        }
     }
 
-    /**
-     * Zmiany sald spłaty (sign = 1) albo jej cofnięcia (sign = −1). Spłata: płatnik traci kapitał,
-     * odsetki po dopłacie i opłaty, dług maleje o kapitał. Wypłata: płatnik dostaje kapitał minus
-     * opłata, dług rośnie o kapitał.
-     */
     static void addDeltas(Map<Long, BigDecimal> deltas, Loan loan, Account payer, LoanPaymentKind kind,
                           Amounts a, int sign) {
         BigDecimal s = BigDecimal.valueOf(sign);
-        BigDecimal payerDelta;
-        BigDecimal loanDelta;
-        if (kind.isRepayment()) {
-            payerDelta = a.principal().add(a.interestPaid()).add(a.fee()).negate();
-            loanDelta = a.principal();
-        } else {
-            payerDelta = a.principal().subtract(a.fee());
-            loanDelta = a.principal().negate();
-        }
+        BigDecimal payerAmount = a.payerAmount(kind);
+        BigDecimal payerDelta = kind.isRepayment() ? payerAmount.negate() : payerAmount;
+        BigDecimal loanDelta = kind.isRepayment() ? a.principal() : a.principal().negate();
         deltas.merge(payer.getId(), payerDelta.multiply(s), BigDecimal::add);
         deltas.merge(loan.getAccount().getId(), loanDelta.multiply(s), BigDecimal::add);
     }
@@ -317,10 +337,6 @@ public class LoanPaymentService {
         payment.setDescription(blankToNull(request.description()));
     }
 
-    /**
-     * Tworzy, poprawia albo usuwa przelew i wydatki tak, żeby odpowiadały kwotom spłaty.
-     * Opisy mówią, z czego pochodzą (np. „Hipoteka · rata · odsetki”).
-     */
     private void syncParts(LoanPayment payment, User user) {
         Loan loan = payment.getLoan();
         Account loanAccount = loan.getAccount();
@@ -383,8 +399,6 @@ public class LoanPaymentService {
         return null;
     }
 
-    // ---------------------------------------------------------------- pomocnicze
-
     private Loan ownedLoan(Long userId, Long loanId) {
         return loanRepository.findByIdForUser(loanId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Loan", loanId));
@@ -403,7 +417,6 @@ public class LoanPaymentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Loan payment", paymentId));
     }
 
-    /** Konto płatnika: dostępne dla użytkownika, aktywne, nie kredyt, w walucie kredytu. */
     private Account payerAccount(Long accountId, Long userId, Loan loan) {
         Account account = accountRepository.findByIdAndGroupUsersId(accountId, userId)
                 .orElseThrow(() -> new AccountException("Account not found or access denied"));

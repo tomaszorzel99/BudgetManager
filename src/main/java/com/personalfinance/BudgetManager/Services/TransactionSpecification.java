@@ -1,6 +1,5 @@
 package com.personalfinance.BudgetManager.Services;
 
-import com.personalfinance.BudgetManager.Exception.CategoryException;
 import com.personalfinance.BudgetManager.Model.CategoryType;
 import com.personalfinance.BudgetManager.Model.Subcategory;
 import com.personalfinance.BudgetManager.Model.Transaction;
@@ -18,7 +17,6 @@ public class TransactionSpecification {
         return (root, query, cb) ->
                 cb.equal(root.get("account").get("group").get("id"), groupId);
     }
-    /** Transakcje na kontach podanych grup (lista i raporty grupy, a nie tylko wpisy autora). */
     public static Specification<Transaction> inGroups(Collection<Long> groupIds) {
         return (root, query, cb) -> root.get("account").get("group").get("id").in(groupIds);
     }

@@ -12,10 +12,6 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/**
- * Minimalny zapis pliku .xlsx (Office Open XML) bez zewnętrznych bibliotek:
- * pogrubiony nagłówek, zamrożony pierwszy wiersz, kwoty z separatorem tysięcy i daty.
- */
 public class SimpleXlsxWriter {
 
     public enum ColumnType { TEXT, MONEY, DATE, NUMBER }

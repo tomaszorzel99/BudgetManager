@@ -69,7 +69,8 @@ public class TransactionController {
                 transactionService.getTransactionPage(userDetails.getUsername(), filter, page, size);
         Page<Transaction> p = result.page();
         return ResponseEntity.ok(new TransactionPageDTO(transactionMapper.convertToListDTO(p.getContent()),
-                p.getNumber(), p.getSize(), p.getTotalElements(), p.getTotalPages(), result.totals()));
+                p.getNumber(), p.getSize(), p.getTotalElements(), p.getTotalPages(), result.totals(),
+                result.dailyTotals()));
     }
 
     @DeleteMapping("/{id}")

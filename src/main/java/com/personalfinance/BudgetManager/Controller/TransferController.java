@@ -26,6 +26,25 @@ public class TransferController {
         this.transferMapper = transferMapper;
     }
 
+    @PostMapping("/preview")
+    public TransferDTO.Preview preview(@Valid @RequestBody CreateTransferRequest request,
+                                       @AuthenticationPrincipal UserDetails userDetails) {
+        return transferService.preview(request, userDetails.getUsername());
+    }
+
+    @GetMapping("/page")
+    public TransferDTO.Page page(@RequestParam(required = false) Long accountId,
+                                 @RequestParam(required = false) Integer month,
+                                 @RequestParam(required = false) Integer year,
+                                 @RequestParam(required = false) Long groupId,
+                                 @RequestParam(defaultValue = "false") boolean mine,
+                                 @RequestParam(defaultValue = "0") int page,
+                                 @RequestParam(defaultValue = "50") int size,
+                                 @AuthenticationPrincipal UserDetails userDetails) {
+        var rows = transferService.page(userDetails.getUsername(), accountId, month, year, groupId, mine, page, size);
+        return new TransferDTO.Page(transferMapper.convertToDTOList(rows.getContent()), page, size, rows.hasNext());
+    }
+
     @PostMapping
     public ResponseEntity<TransferDTO> createTransfer(@Valid @RequestBody CreateTransferRequest request, @AuthenticationPrincipal UserDetails userDetails) {
         Transfer transfer = transferService.createTransfer(request, userDetails.getUsername());

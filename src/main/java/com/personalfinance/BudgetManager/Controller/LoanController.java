@@ -33,6 +33,11 @@ public class LoanController {
         return ResponseEntity.ok(loanService.getLoans(user.getId()));
     }
 
+    @GetMapping("/summary")
+    public ResponseEntity<LoanService.LoanOverview> summary(@AuthenticationPrincipal CustomUserDetails user) {
+        return ResponseEntity.ok(loanService.overview(user.getId()));
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<LoanDTO> getLoan(@PathVariable Long id, @AuthenticationPrincipal CustomUserDetails user) {
         return ResponseEntity.ok(loanService.getLoan(user.getId(), id));
@@ -57,6 +62,22 @@ public class LoanController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @AuthenticationPrincipal CustomUserDetails user) {
         return ResponseEntity.ok(paymentService.list(user.getId(), id, from, to));
+    }
+
+    @GetMapping("/{id}/payments/summary")
+    public ResponseEntity<LoanPaymentService.PaymentHistory> history(
+            @PathVariable Long id,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @AuthenticationPrincipal CustomUserDetails user) {
+        return ResponseEntity.ok(paymentService.history(user.getId(), id, from, to));
+    }
+
+    @PostMapping("/{id}/payments/preview")
+    public ResponseEntity<LoanPaymentService.PaymentPreview> preview(
+            @PathVariable Long id, @Valid @RequestBody LoanPaymentRequest request,
+            @AuthenticationPrincipal CustomUserDetails user) {
+        return ResponseEntity.ok(paymentService.preview(user.getId(), id, request));
     }
 
     @GetMapping("/{id}/payments/suggest")

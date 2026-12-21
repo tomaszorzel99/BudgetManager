@@ -70,11 +70,6 @@ public class AccountBalanceService {
         checkAndApply(changes, accounts);
     }
 
-    /**
-     * Zmienia salda kilku kont naraz (np. spłata kredytu: konto płatnika i konto kredytu).
-     * Blokuje konta w stałej kolejności, sprawdza reguły salda dla wszystkich i dopiero wtedy
-     * zapisuje, więc albo zmieniają się wszystkie salda, albo żadne. Zera są pomijane.
-     */
     @Transactional
     public Map<Long, Account> applyDeltas(Map<Long, BigDecimal> changes) {
         Map<Long, BigDecimal> nonZero = new HashMap<>();
@@ -111,11 +106,7 @@ public class AccountBalanceService {
             accountRepository.save(account);
         }
     }
-    /**
-     /**
-     * Konto zwykłe nie może zejść poniżej zera, a konto kredytu powyżej zera
-     * (nie da się spłacić więcej, niż wynosi dług). Cofnięcie spłaty kredytu jest dozwolone.
-     */
+
     static void checkBalanceAfter(Account account, BigDecimal delta) {
         BigDecimal after = account.getBalance().add(delta);
         if (account.isLiability()) {
@@ -128,56 +119,4 @@ public class AccountBalanceService {
         }
     }
 
-//        // Keep the lock order stable for concurrent transfers in opposite directions.
-//        Account first = accountRepository.findByIdWithLock(Math.min(fromAccountId, toAccountId))
-//                .orElseThrow(() -> new AccountException(Math.min(fromAccountId, toAccountId)));
-//        Account second = accountRepository.findByIdWithLock(Math.max(fromAccountId, toAccountId))
-//                .orElseThrow(() -> new AccountException(Math.max(fromAccountId, toAccountId)));
-//        Account fromAccount = fromAccountId < toAccountId ? first : second;
-//        Account toAccount = fromAccountId < toAccountId ? second : first;
-//
-//        if (fromAccount.getDeletedAt() != null || toAccount.getDeletedAt() != null) {
-//            throw new IllegalArgumentException("Cannot transfer to or from an archived account");
-//        }
-//        if (!fromAccount.getCurrency().equalsIgnoreCase(toAccount.getCurrency())) {
-//            throw new IllegalArgumentException("Transfers between different currencies require an exchange rate");
-//        }
-
-//        if(fromAccount.getBalance().compareTo(amount) < 0){
-//            throw new IllegalArgumentException("Not enough balance in the account");
-//        }
-
-//        fromAccount.setBalance(fromAccount.getBalance().subtract(amount));
-//        toAccount.setBalance(toAccount.getBalance().add(amount));
-
-//        accountRepository.save(fromAccount);
-//        accountRepository.save(toAccount);
-
-    //        log.info("Transferred {} from account {} to account {}",
-//                amount, fromAccountId, toAccountId);
-//    }
-//    @Transactional
-//    public void addIncome(Long accountId, BigDecimal amount) {
-//        Account account = accountRepository.findByIdWithLock(accountId).orElseThrow(() -> new AccountException(accountId));
-//        account.setBalance(account.getBalance().add(amount));
-//        accountRepository.save(account);
-//    }
-
-//    public void addIncome(Long accountId, BigDecimal amount) {
-//        Account account = accountRepository.findByIdWithLock(accountId).orElseThrow(() -> new AccountException(accountId));
-//        account.setBalance(account.getBalance().add(amount));
-//        accountRepository.save(account);
-//    }
-
-//    @Transactional
-//    public void addExpense(Long accountId, BigDecimal amount) {
-//        Account account = accountRepository.findByIdWithLock(accountId).orElseThrow(() -> new AccountException(accountId));
-//        account.setBalance(account.getBalance().subtract(amount));
-//    }
-
-//    public void addExpense(Long accountId, BigDecimal amount) {
-//        Account account = accountRepository.findByIdWithLock(accountId).orElseThrow(() -> new AccountException(accountId));
-//        account.setBalance(account.getBalance().subtract(amount));
-//        accountRepository.save(account);
-//    }
 }

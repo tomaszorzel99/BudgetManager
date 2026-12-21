@@ -9,6 +9,10 @@ import java.time.LocalDateTime;
 
 @Data
 public class TransactionDTO {
+    public BigDecimal getSignedAmount() {
+        return type == null || amount == null ? null : type.signed(amount);
+    }
+
     private Long id;
     private BigDecimal amount;
     private CategoryType type;

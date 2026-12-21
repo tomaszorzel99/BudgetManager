@@ -22,7 +22,6 @@ import java.util.Locale;
 @Service
 public class CategoryService {
 
-    /** Kategoria z domyślnego zestawu nowej grupy. */
     private record DefaultCategory(String name, String color, CategoryType type) {
     }
 
@@ -70,13 +69,11 @@ public class CategoryService {
         return categoryRepository.save(category);
     }
 
-    /** Kategorie systemowe i kategorie grup zalogowanego użytkownika. */
     @Transactional(readOnly = true)
     public List<Category> getAllCategories() {
         return categoryRepository.findVisible(groupIds(userService.getCurrentUser()));
     }
 
-    /** Domyślny zestaw kategorii dla nowej grupy. */
     @Transactional
     public void createDefaultCategories(UserGroup group) {
         for (DefaultCategory def : DEFAULT_CATEGORIES) {
@@ -95,7 +92,6 @@ public class CategoryService {
         CategoryType newType = request.getCategoryType();
         if (newType != null && newType != category.getType()) {
             rejectReservedType(newType);
-            // Transakcje zachowują swój typ, więc po zmianie typu kategoria przestałaby do nich pasować.
             if (isInUse(category.getId())) {
                 throw new ConflictException("The type of a category in use cannot be changed");
             }
@@ -134,10 +130,6 @@ public class CategoryService {
         categoryRepository.delete(category);
     }
 
-    /**
-     * Kategoria z grupy zalogowanego użytkownika. Kategorii cudzych grup „nie ma” (404),
-     * a kategorii systemowych nikt nie zmienia, bo są wspólne dla wszystkich.
-     */
     private Category editableCategory(Long id) {
         Category category = categoryRepository.findById(id).orElseThrow(() -> new CategoryException(id));
         if (category.isSystem()) {
@@ -150,10 +142,6 @@ public class CategoryService {
         return category;
     }
 
-    /**
-     * Grupa nowej kategorii lub podkategorii: wskazana (użytkownik musi do niej należeć)
-     * albo jedyna grupa użytkownika.
-     */
     static UserGroup resolveGroup(User user, Long groupId) {
         if (groupId != null) {
             return user.getUserGroups().stream()
@@ -170,20 +158,17 @@ public class CategoryService {
         return user.getUserGroups().iterator().next();
     }
 
-    /** Id grup użytkownika do zapytań z IN; dla pustej listy -1, żeby zapytanie było poprawne. */
     static List<Long> groupIds(User user) {
         List<Long> ids = user.getUserGroups().stream().map(UserGroup::getId).toList();
         return ids.isEmpty() ? List.of(-1L) : ids;
     }
 
-    /** Kategoria ma transakcje, budżety albo stałe wydatki. */
     private boolean isInUse(Long categoryId) {
         return transactionRepository.existsByCategoryId(categoryId)
                 || budgetRepository.existsByCategoryId(categoryId)
                 || recurringTransactionRepository.existsByCategoryId(categoryId);
     }
 
-    /** Typy sald początkowych są zarezerwowane dla kategorii systemowej „Initial Balance”. */
     private static void rejectReservedType(CategoryType type) {
         if (type != null && type.isOpeningBalance()) {
             throw new IllegalArgumentException("This category type is reserved for the system");

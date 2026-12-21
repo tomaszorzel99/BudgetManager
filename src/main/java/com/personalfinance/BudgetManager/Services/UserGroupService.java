@@ -39,7 +39,6 @@ public class UserGroupService {
         }
     }
 
-    /** Zaproszenia, archiwizacja i usuwanie kont: tylko właściciel grupy. */
     public static void ensureUserIsOwner(User user, UserGroup group) {
         if (!group.isOwnedBy(user.getId())) {
             throw new AccessDeniedException("Only the group owner can do this");

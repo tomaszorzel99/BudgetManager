@@ -10,6 +10,20 @@ import java.time.LocalDateTime;
 @Data
 public class TransferDTO {
 
+    public record Page(java.util.List<TransferDTO> content, int page, int size, boolean hasNext) {}
+
+    public record Preview(String fromCurrency, String toCurrency, BigDecimal amount,
+                          BigDecimal exchangeRate, BigDecimal receivedAmount) {
+        public String getReceivedExact() { return receivedAmount.toPlainString(); }
+    }
+
+    // Przy edycji nie przepuszczamy kursu i kwot przez zmiennoprzecinkowy Number w przeglądarce.
+    public String getAmountExact() { return amount == null ? null : amount.toPlainString(); }
+    public String getReceivedExact() { return receivedAmount == null ? null : receivedAmount.toPlainString(); }
+    public String getRateExact() {
+        return exchangeRate == null ? null : exchangeRate.stripTrailingZeros().toPlainString();
+    }
+
     private Long id;
     private BigDecimal amount;
     private String description;

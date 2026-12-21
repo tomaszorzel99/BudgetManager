@@ -15,13 +15,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Kredyty: konto LOAN z ujemnym saldem plus parametry z umowy ({@link Loan}).
- * Tu zakładanie, lista i zmiana parametrów; spłaty są w {@link LoanPaymentService}.
- */
 @Service
 public class LoanService {
 
@@ -48,7 +47,6 @@ public class LoanService {
         this.paymentRepository = paymentRepository;
     }
 
-    /** Zakłada konto LOAN z saldem −pozostało do spłaty, parametry kredytu i transakcję salda początkowego długu. */
     @Transactional
     public LoanDTO create(Long userId, CreateLoanRequest request) {
         User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
@@ -105,6 +103,28 @@ public class LoanService {
         return loanRepository.findActiveForUser(userId).stream().map(l -> dto(l, today)).toList();
     }
 
+    public record CurrencySummary(BigDecimal outstanding, BigDecimal repaid) {
+        CurrencySummary add(CurrencySummary other) {
+            return new CurrencySummary(outstanding.add(other.outstanding), repaid.add(other.repaid));
+        }
+    }
+
+    public record LoanOverview(List<LoanDTO> loans, Map<String, CurrencySummary> byCurrency, Long nextLoanId) {}
+
+    @Transactional(readOnly = true)
+    public LoanOverview overview(Long userId) {
+        List<LoanDTO> loans = getLoans(userId);
+        Map<String, CurrencySummary> totals = new TreeMap<>();
+        for (LoanDTO l : loans) {
+            totals.merge(l.currency().toUpperCase(Locale.ROOT),
+                    new CurrencySummary(l.outstandingPrincipal(), l.repaidPrincipal()), CurrencySummary::add);
+        }
+        Long next = loans.stream().filter(l -> l.nextPaymentDate() != null)
+                .min(Comparator.comparing(LoanDTO::nextPaymentDate).thenComparing(LoanDTO::id))
+                .map(LoanDTO::id).orElse(null);
+        return new LoanOverview(loans, totals, next);
+    }
+
     @Transactional(readOnly = true)
     public LoanDTO getLoan(Long userId, Long id) {
         return dto(owned(userId, id), LocalDate.now());
@@ -146,7 +166,6 @@ public class LoanService {
         return dto(loan, LocalDate.now());
     }
 
-    /** Dopłata do rat: oprocentowanie po dopłacie nie wyższe niż z umowy; data końca tylko razem z nim. */
     private static void setSubsidy(Loan loan, BigDecimal subsidizedRate, LocalDate endDate) {
         if (subsidizedRate == null) {
             if (endDate != null) {
@@ -174,7 +193,6 @@ public class LoanService {
                 .orElseThrow(() -> new ResourceNotFoundException("Loan", id));
     }
 
-    /** Konto, z którego domyślnie idą raty: dostępne dla użytkownika, aktywne, nie kredyt, ta sama waluta. */
     private Account paymentAccount(Long accountId, Long userId, String currency) {
         Account account = accountRepository.findByIdAndGroupUsersId(accountId, userId)
                 .orElseThrow(() -> new AccountException("Account not found or access denied"));
@@ -234,7 +252,6 @@ public class LoanService {
                 totals.count(), totals.lastPaymentDate());
     }
 
-    /** Następna rata liczy się od dziś, a gdy rata na ten termin jest już zapisana, od dnia po niej. */
     private static LocalDate nextFrom(LocalDate today, LocalDate lastInstallment) {
         return lastInstallment != null && !lastInstallment.isBefore(today) ? lastInstallment.plusDays(1) : today;
     }

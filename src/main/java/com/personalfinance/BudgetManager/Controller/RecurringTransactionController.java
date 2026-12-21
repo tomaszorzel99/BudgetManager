@@ -28,6 +28,18 @@ public class RecurringTransactionController {
         return ResponseEntity.ok(recurringService.getAll(user.getId()));
     }
 
+    @GetMapping("/summary")
+    public PlanningDTO.Recurring summary(@RequestParam String currency, @RequestParam int month,
+                                         @RequestParam int year, @AuthenticationPrincipal CustomUserDetails user) {
+        return recurringService.summary(user.getId(), currency, month, year);
+    }
+
+    @GetMapping("/reminders")
+    public PlanningDTO.Reminders reminders(@RequestParam String currency,
+                                           @AuthenticationPrincipal CustomUserDetails user) {
+        return recurringService.reminders(user.getId(), currency);
+    }
+
     @GetMapping("/upcoming")
     public ResponseEntity<List<UpcomingPaymentDTO>> upcoming(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,

@@ -11,12 +11,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 
-/**
- * Podpowiedź podziału raty, bez Springa i bazy. Odsetki liczone za faktyczną liczbę dni
- * od ostatniej spłaty do dnia pobrania (dni / 365), więc rata pobrana po weekendzie wychodzi
- * wyższa, a nadpłata w środku miesiąca zaczyna nowy okres odsetkowy. Bank jest źródłem prawdy:
- * wynik to wartości startowe formularza, które użytkownik poprawia na kwoty z wyciągu.
- */
 public final class LoanCalculator {
 
     private static final BigDecimal DAYS_IN_YEAR_PERCENT = new BigDecimal("36500");
@@ -44,7 +38,6 @@ public final class LoanCalculator {
                         LocalDate plannedEndDate, BigDecimal previousPrincipal) {
     }
 
-    /** Wynik: kwoty zaokrąglone do grosza oraz dane, z których powstały (do pokazania w oknie). */
     public record Suggestion(BigDecimal principal, BigDecimal interest, BigDecimal subsidy, BigDecimal fee,
                              LocalDate interestFrom, long interestDays, int remainingInstallments) {
 
@@ -72,13 +65,11 @@ public final class LoanCalculator {
         return new Suggestion(money(principal), interest, subsidy, zero(), in.interestFrom(), days, remaining);
     }
 
-    /** Odsetki za {@code days} dni: kapitał × stopa × dni / 365, do grosza. */
     public static BigDecimal interest(BigDecimal outstanding, BigDecimal annualRatePercent, long days) {
         return outstanding.multiply(annualRatePercent).multiply(BigDecimal.valueOf(days))
                 .divide(DAYS_IN_YEAR_PERCENT, 2, RoundingMode.HALF_UP);
     }
 
-    /** Liczba rat od miesiąca {@code date} do miesiąca ostatniej raty, obie włącznie; co najmniej 1. */
     public static int remainingInstallments(LocalDate date, LocalDate plannedEndDate) {
         long months = ChronoUnit.MONTHS.between(YearMonth.from(date), YearMonth.from(plannedEndDate)) + 1;
         return (int) Math.max(1, months);
@@ -99,7 +90,6 @@ public final class LoanCalculator {
         return remaining == 1 ? outstanding : principal.min(outstanding);
     }
 
-    /** Rata równa: A = S·q / (1 − (1+q)^−n), kapitał = A − S·q; q to stopa miesięczna. */
     private static BigDecimal annuityPrincipal(BigDecimal outstanding, BigDecimal annualRate, int n) {
         if (annualRate.signum() == 0) {
             return outstanding.divide(BigDecimal.valueOf(n), 2, RoundingMode.HALF_UP);
@@ -111,16 +101,6 @@ public final class LoanCalculator {
         return payment.subtract(outstanding.multiply(q)).setScale(2, RoundingMode.HALF_UP);
     }
 
-
-    /**
-     * Szacowany dług w dniu {@code date}, gdy kredyt wpisano do aplikacji z saldem na dzień
-     * późniejszy niż start ({@code balanceDate}). Dług rośnie do kwoty z umowy w dniu startu,
-     * a potem maleje w rytmie rat z harmonogramu, tak żeby w dniu salda był równy kwocie
-     * z wyciągu ({@code outstandingAtBalanceDate}). Rata malejąca: co miesiąc ta sama część
-     * kapitału. Rata równa: część kapitałowa rośnie z każdą ratą. Przed startem: 0.
-     * Nadpłaty i zmiany oprocentowania sprzed salda rozkładają się równo na raty, bo ich daty
-     * nie są znane; kwota w dniu salda zawsze zgadza się z wyciągiem.
-     */
     public static BigDecimal estimatedOutstanding(Loan loan, LocalDate balanceDate,
                                                   BigDecimal outstandingAtBalanceDate, LocalDate date) {
         if (date.isBefore(loan.getStartDate())) {
@@ -139,10 +119,6 @@ public final class LoanCalculator {
         return money(original.subtract(repaid.multiply(BigDecimal.valueOf(share))));
     }
 
-    /**
-     * Liczba rat z terminem w dniu {@code date} lub wcześniej. Pierwsza rata przypada
-     * w miesiącu po starcie kredytu, w dniu płatności (31. w krótszym miesiącu to jego ostatni dzień).
-     */
     static int installmentsDue(Loan loan, LocalDate date) {
         YearMonth first = YearMonth.from(loan.getStartDate()).plusMonths(1);
         int count = 0;
@@ -157,10 +133,6 @@ public final class LoanCalculator {
         return count;
     }
 
-    /**
-     * Część kapitału spłacona po {@code installments} ratach według harmonogramu z umowy (0–1).
-     * Rata malejąca: k/n. Rata równa: ((1+q)^k − 1) / ((1+q)^n − 1), q to stopa miesięczna.
-     */
     static double repaidShare(Loan loan, int installments) {
         int n = loan.getTermMonths();
         double q = loan.getAnnualInterestRate().doubleValue() / 1200.0;

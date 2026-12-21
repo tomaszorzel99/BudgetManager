@@ -1,5 +1,7 @@
 package com.personalfinance.BudgetManager.Services;
 
+import com.personalfinance.BudgetManager.DTO.ReconcileAccountRequest;
+import com.personalfinance.BudgetManager.Exception.ConflictException;
 import com.personalfinance.BudgetManager.DTO.CreateAccountRequest;
 import com.personalfinance.BudgetManager.DTO.UpdateAccountRequest;
 import com.personalfinance.BudgetManager.DTO.PropertyValueRequest;
@@ -141,10 +143,6 @@ public class AccountService {
         account.setDeletedAt(LocalDateTime.now());
     }
 
-    /**
-     * Przywraca konto z archiwum. „Dostępne do wydania” zostaje wyłączone (archiwizacja je wyłącza
-     * i nie pamiętamy poprzedniej wartości); można je włączyć w edycji konta.
-     */
     @Transactional
     public Account unarchiveAccount(Long id, Long userId) {
         Account account = getOwnedAccount(id, userId);
@@ -157,15 +155,13 @@ public class AccountService {
     }
 
 
-        public void updateExistingAccountWithPatch(Account existingAccount, UpdateAccountRequest request){
+    public void updateExistingAccountWithPatch(Account existingAccount, UpdateAccountRequest request){
         if (request.getName() != null) existingAccount.setName(request.getName());
         if (request.getAccountType() != null && request.getAccountType() != existingAccount.getAccountType()) {
             if (AccountType.isLiability(request.getAccountType()) || existingAccount.isLiability()) {
                 throw new IllegalArgumentException("Cannot change an account to or from a loan; create a loan in the Loans section");
             }
             if (AccountType.isProperty(request.getAccountType()) || existingAccount.isProperty()) {
-                // Np. mieszkanie wpisane wcześniej jako „Inwestycje”: można przenieść, jeśli konto nie ma
-                // przychodów, wydatków ani przelewów (te nie mają sensu na nieruchomości).
                 boolean hasCashFlow = transactionRepository.existsByAccountIdAndTypeNotIn(existingAccount.getId(),
                         List.of(CategoryType.INITIAL_BALANCE, CategoryType.LIABILITY_OPENING, CategoryType.ADJUSTMENT));
                 if (hasCashFlow || transferRepository.existsByFromAccountIdOrToAccountId(existingAccount.getId(), existingAccount.getId())) {
@@ -177,7 +173,6 @@ public class AccountService {
                 existingAccount.setAvailableForSpending(false);
             }
         }
-        //if (request.getCurrency() != null) existingAccount.setCurrency(request.getCurrency());
         if (request.getCurrency() != null
                 && !request.getCurrency().equalsIgnoreCase(existingAccount.getCurrency())) {
             if (existingAccount.getBalance().signum() != 0
@@ -201,15 +196,90 @@ public class AccountService {
         }
     }
 
-    /**
-     * Nowa wycena nieruchomości: różnica do obecnej wartości jako korekta „Wycena nieruchomości”.
-     * Kwota korekty może być ujemna (spadek wartości), dzięki czemu nie trafia do wydatków.
-     */
+    public record ReconciliationPreview(BigDecimal difference, boolean canBookExpense) {}
+
     @Transactional
-    public Account revalueProperty(Long id, Long userId, PropertyValueRequest request) throws AccessDeniedException {
+    public ReconciliationPreview previewReconciliation(Long id, Long userId, ReconcileAccountRequest request) {
+        Account account = accountRepository.findByIdAndGroupUsersId(id, userId)
+                .orElseThrow(() -> new AccessDeniedException("No access to this account"));
+        BigDecimal diff = reconciliationDifference(account, request);
+        return new ReconciliationPreview(diff, diff.signum() < 0);
+    }
+
+    private BigDecimal reconciliationDifference(Account account, ReconcileAccountRequest request) {
+        if (account.getDeletedAt() != null || account.isProperty() || account.isLiability()) {
+            throw new IllegalArgumentException("Ta korekta dotyczy tylko aktywnych kont pieniężnych.");
+        }
+        BigDecimal current = account.getBalance();
+        if (current.compareTo(request.expectedBalance()) != 0) {
+            throw new ConflictException("Saldo konta zmieniło się. Odśwież konta i sprawdź kwotę ponownie.");
+        }
+        BigDecimal target = request.targetBalance().setScale(2, java.math.RoundingMode.UNNECESSARY);
+        BigDecimal diff = target.subtract(current);
+        if (diff.signum() == 0) throw new IllegalArgumentException("Saldo się nie zmienia.");
+        if (diff.precision() > 38) throw new IllegalArgumentException("Różnica sald jest zbyt duża.");
+        if (request.asExpense() && diff.signum() > 0) {
+            throw new IllegalArgumentException("Wydatek musi zmniejszać saldo.");
+        }
+        return diff;
+    }
+
+    /** Saldo widoczne w formularzu jest warunkiem zapisu. Różnicę obliczamy pod blokadą. */
+    @Transactional
+    public void reconcile(Long id, Long userId, ReconcileAccountRequest request) {
         Account account = accountRepository.findByIdWithLock(id)
                 .filter(a -> a.getGroup().getUsers().stream().anyMatch(u -> u.getId().equals(userId)))
-                .orElseThrow(() -> new AccessDeniedException("You are not owner of this account or account does not exist"));
+                .orElseThrow(() -> new AccessDeniedException("No access to this account"));
+        BigDecimal diff = reconciliationDifference(account, request);
+        CategoryType type = request.asExpense() ? CategoryType.EXPENSE : CategoryType.ADJUSTMENT;
+        Category category;
+        if (request.categoryId() != null) {
+            category = categoryRepository.findById(request.categoryId())
+                    .orElseThrow(() -> new IllegalArgumentException("Nie znaleziono kategorii."));
+        } else if (request.asExpense()) {
+            throw new IllegalArgumentException("Wybierz kategorię wydatku.");
+        } else {
+            category = categoryRepository.findBySystemKey(SystemCategory.ADJUSTMENT)
+                    .orElseThrow(() -> new IllegalStateException("Brak systemowej kategorii korekty."));
+        }
+        if (category.getType() != type || !category.isUsableIn(account.getGroup())) {
+            throw new IllegalArgumentException("Kategoria nie pasuje do operacji lub grupy.");
+        }
+        Subcategory sub = null;
+        if (request.subcategoryId() != null) {
+            sub = subcategoryRepository.findById(request.subcategoryId())
+                    .orElseThrow(() -> new IllegalArgumentException("Nie znaleziono podkategorii."));
+        } else if (request.categoryId() == null) {
+            sub = subcategoryRepository.findBySystemKey(SystemCategory.ADJUSTMENT_MANUAL).orElse(null);
+        }
+        if (sub != null && (!sub.getCategory().getId().equals(category.getId())
+                || !sub.isUsableIn(account.getGroup()))) {
+            throw new IllegalArgumentException("Podkategoria nie pasuje do kategorii lub grupy.");
+        }
+
+        Transaction entry = new Transaction();
+        entry.setAccount(account);
+        entry.setUser(userRepository.findById(userId).orElseThrow(() -> new UserException(userId)));
+        entry.setTransactionDate(LocalDate.now());
+        entry.setType(type);
+        entry.setAmount(request.asExpense() ? diff.negate() : diff);
+        entry.setDescription(request.asExpense() ? "Wydatek przy uzgodnieniu salda" : "Korekta salda");
+        entry.setCategory(category);
+        entry.setSubcategory(sub);
+        transactionRepository.save(entry);
+        account.setBalance(account.getBalance().add(diff));
+    }
+
+    public record Valuation(BigDecimal value, BigDecimal difference, String currency) {}
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public Valuation previewValue(Long id, Long userId, PropertyValueRequest request) {
+        Account account = accountRepository.findByIdAndGroupUsersId(id, userId)
+                .orElseThrow(() -> new AccessDeniedException("No access to this account"));
+        return valuation(account, request);
+    }
+
+    private static Valuation valuation(Account account, PropertyValueRequest request) {
         if (!account.isProperty()) {
             throw new IllegalArgumentException("Only a property account can be revalued");
         }
@@ -218,6 +288,18 @@ public class AccountService {
         }
         BigDecimal value = request.value().setScale(2, java.math.RoundingMode.HALF_UP);
         BigDecimal diff = value.subtract(account.getBalance());
+        if (value.precision() > 38) throw new IllegalArgumentException("Wartość jest zbyt duża.");
+        return new Valuation(value, diff, account.getCurrency());
+    }
+
+    @Transactional
+    public Account revalueProperty(Long id, Long userId, PropertyValueRequest request) throws AccessDeniedException {
+        Account account = accountRepository.findByIdWithLock(id)
+                .filter(a -> a.getGroup().getUsers().stream().anyMatch(u -> u.getId().equals(userId)))
+                .orElseThrow(() -> new AccessDeniedException("You are not owner of this account or account does not exist"));
+        Valuation valuation = valuation(account, request);
+        BigDecimal value = valuation.value();
+        BigDecimal diff = valuation.difference();
         if (diff.signum() == 0) {
             return account;
         }
@@ -240,7 +322,6 @@ public class AccountService {
     }
 
     private void createInitialTransaction(Account account, BigDecimal amount, LocalDate date, User creator) {
-        // Po kluczu systemowym, nie po nazwie: zmiana nazwy kategorii nie psuje zakładania kont.
         Category category = categoryRepository.findBySystemKey(SystemCategory.INITIAL_BALANCE)
                 .orElseThrow(() -> new IllegalStateException("System category INITIAL_BALANCE is missing (migration V15)"));
         Subcategory subcategory = subcategoryRepository.findBySystemKey(SystemCategory.INITIAL_BALANCE).orElse(null);
@@ -262,7 +343,6 @@ public class AccountService {
                 orElseThrow(() -> new AccountException("Account not found or access denied"));
     }
 
-    /** Archiwizacja, przywrócenie i usunięcie konta wspólnego: tylko właściciel grupy. */
     private static void requireGroupOwner(Account account, Long userId) {
         if (!account.getGroup().isOwnedBy(userId)) {
             throw new AccessDeniedException("Only the group owner can do this");

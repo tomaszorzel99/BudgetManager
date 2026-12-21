@@ -17,8 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.Comparator;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Locale;
 
@@ -26,9 +25,7 @@ import java.util.Locale;
 public class RecurringTransactionService {
 
     private static final Logger log = LoggerFactory.getLogger(RecurringTransactionService.class);
-    /** Bezpiecznik: ile zaległych wystąpień jednego szablonu księgujemy automatycznie za jednym razem. */
     static final int MAX_CATCH_UP = 24;
-    private static final int MAX_OCCURRENCES = 500;
 
     private final RecurringTransactionRepository recurringRepository;
     private final AccountRepository accountRepository;
@@ -53,7 +50,31 @@ public class RecurringTransactionService {
 
     @Transactional(readOnly = true)
     public List<RecurringTransactionDTO> getAll(Long userId) {
-        return recurringRepository.findAllForUser(userId).stream().map(RecurringTransactionService::toDTO).toList();
+        return visible(userId, null);
+    }
+
+    private List<RecurringTransactionDTO> visible(Long userId, String code) {
+        User user = userRepository.findById(userId).orElseThrow(() -> new UserException(userId));
+        List<Long> groups = CategoryService.groupIds(user);
+        return recurringRepository.findAllForUser(userId).stream()
+                .filter(r -> r.getAccount().getDeletedAt() == null && groups.contains(r.getAccount().getGroup().getId()))
+                .filter(r -> code == null || code.equals(currency(r)))
+                .map(RecurringTransactionService::toDTO).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public PlanningDTO.Recurring summary(Long userId, String requested, int month, int year) {
+        if (month < 1 || month > 12 || year < 1000 || year > 9999) {
+            throw new IllegalArgumentException("Invalid month or year");
+        }
+        String code = PlanningCurrency.require(requested);
+        return RecurringPlanning.summary(code, visible(userId, code), YearMonth.of(year, month), LocalDate.now());
+    }
+
+    @Transactional(readOnly = true)
+    public PlanningDTO.Reminders reminders(Long userId, String requested) {
+        String code = PlanningCurrency.require(requested);
+        return RecurringPlanning.reminders(code, visible(userId, code), LocalDate.now());
     }
 
     @Transactional
@@ -85,7 +106,7 @@ public class RecurringTransactionService {
         if (request.amount() != null) recurring.setAmount(request.amount().setScale(2, RoundingMode.HALF_UP));
         if (request.description() != null) recurring.setDescription(blankToNull(request.description()));
         if (request.frequency() != null) recurring.setFrequency(request.frequency());
-        if (request.nextDate() != null) {
+        if (request.nextDate() != null && !request.nextDate().equals(recurring.getNextDate())) {
             recurring.setNextDate(request.nextDate());
             recurring.setStartDate(request.nextDate());
         }
@@ -127,7 +148,6 @@ public class RecurringTransactionService {
         recurringRepository.delete(owned(userId, id));
     }
 
-    /** Księguje najbliższe wystąpienie jako zwykłą transakcję i przesuwa termin. */
     @Transactional
     public RecurringTransactionDTO post(Long userId, Long id, PostRecurringRequest request) {
         RecurringTransaction recurring = owned(userId, id);
@@ -141,7 +161,6 @@ public class RecurringTransactionService {
         return toDTO(recurring);
     }
 
-    /** Pomija najbliższe wystąpienie bez tworzenia transakcji. */
     @Transactional
     public RecurringTransactionDTO skip(Long userId, Long id) {
         RecurringTransaction recurring = owned(userId, id);
@@ -154,28 +173,7 @@ public class RecurringTransactionService {
         LocalDate today = LocalDate.now();
         LocalDate start = from != null ? from : today;
         LocalDate end = to != null ? to : start.plusDays(60);
-        if (end.isBefore(start) || start.plusDays(400).isBefore(end)) {
-            throw new IllegalArgumentException("Invalid date range (max 400 days)");
-        }
-        List<UpcomingPaymentDTO> result = new ArrayList<>();
-        for (RecurringTransaction r : recurringRepository.findAllForUser(userId)) {
-            if (!r.isActive()) continue;
-            LocalDate date = r.getNextDate();
-            boolean first = true;
-            int guard = 0;
-            while (!date.isAfter(end) && guard++ < MAX_OCCURRENCES
-                    && (r.getEndDate() == null || !date.isAfter(r.getEndDate()))) {
-                if (!date.isBefore(start)) {
-                    result.add(new UpcomingPaymentDTO(r.getId(), date, r.getType(), r.getAmount(),
-                            currency(r), label(r), r.getCategory().getName(), r.getCategory().getColor(),
-                            r.getAccount().getName(), r.isAutoPost(), date.isBefore(today), first));
-                }
-                first = false;
-                date = r.getFrequency().next(date, r.getStartDate());
-            }
-        }
-        result.sort(Comparator.comparing(UpcomingPaymentDTO::date).thenComparing(UpcomingPaymentDTO::recurringId));
-        return result;
+        return RecurringPlanning.events(getAll(userId), start, end, today);
     }
 
     @Transactional(readOnly = true)
@@ -183,7 +181,6 @@ public class RecurringTransactionService {
         return recurringRepository.findDueForAutoPost(date).stream().map(RecurringTransaction::getId).toList();
     }
 
-    /** Automatyczne księgowanie zaległych wystąpień jednego szablonu (osobna transakcja bazy). */
     @Transactional
     public int autoPost(Long id, LocalDate today) {
         RecurringTransaction recurring = recurringRepository.findById(id).orElse(null);
@@ -262,10 +259,10 @@ public class RecurringTransactionService {
         }
     }
 
-        private static String label(RecurringTransaction r) {
-            if (r.getDescription() != null) return r.getDescription();
-            return r.getSubcategory() != null ? r.getSubcategory().getName() : r.getCategory().getName();
-        }
+    private static String label(RecurringTransaction r) {
+        if (r.getDescription() != null) return r.getDescription();
+        return r.getSubcategory() != null ? r.getSubcategory().getName() : r.getCategory().getName();
+    }
 
     private static String currency(RecurringTransaction r) {
         return r.getAccount().getCurrency() == null ? null : r.getAccount().getCurrency().toUpperCase(Locale.ROOT);
@@ -276,8 +273,7 @@ public class RecurringTransactionService {
     }
 
     static RecurringTransactionDTO toDTO(RecurringTransaction r) {
-        BigDecimal monthly = r.getAmount().multiply(BigDecimal.valueOf(r.getFrequency().perMonth()))
-                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal monthly = RecurringPlanning.monthly(r.getAmount(), r.getFrequency());
         return new RecurringTransactionDTO(r.getId(), r.getType(), r.getAmount(), r.getDescription(),
                 r.getFrequency(), r.getStartDate(), r.getNextDate(), r.getEndDate(), r.isAutoPost(), r.isActive(),
                 r.getAccount().getId(), r.getAccount().getName(), currency(r),

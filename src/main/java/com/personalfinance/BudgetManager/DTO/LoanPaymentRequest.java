@@ -16,5 +16,6 @@ public record LoanPaymentRequest(
         @DecimalMin("0") @Digits(integer = 18, fraction = 2) BigDecimal subsidyAmount,
         @DecimalMin("0") @Digits(integer = 18, fraction = 2) BigDecimal feeAmount,
         OverpaymentStrategy strategy,
-        @Size(max = 255) String description) {
+        @Size(max = 255) String description,
+        @DecimalMin("0") @Digits(integer = 18, fraction = 2) BigDecimal statementAmount) {
 }

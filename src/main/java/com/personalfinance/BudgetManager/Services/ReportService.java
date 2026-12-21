@@ -1,17 +1,11 @@
 package com.personalfinance.BudgetManager.Services;
 
-
-import com.personalfinance.BudgetManager.DTO.BalanceAtDateDTO;
-import com.personalfinance.BudgetManager.DTO.ComprehensiveReportDTO;
-import com.personalfinance.BudgetManager.DTO.CumulativeReportDTO;
-import com.personalfinance.BudgetManager.DTO.MonthlyReportDTO;
+import com.personalfinance.BudgetManager.DTO.*;
 import com.personalfinance.BudgetManager.Exception.UserException;
-import com.personalfinance.BudgetManager.Model.AccountType;
-import com.personalfinance.BudgetManager.Model.CategoryType;
-import com.personalfinance.BudgetManager.Model.LoanPaymentKind;
-import com.personalfinance.BudgetManager.Model.SystemCategory;
 import com.personalfinance.BudgetManager.Model.User;
-import com.personalfinance.BudgetManager.Repositories.*;
+import com.personalfinance.BudgetManager.Repositories.ReportTotalsRepository;
+import com.personalfinance.BudgetManager.Repositories.UserRepository;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,180 +13,137 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class ReportService {
-
-    private final TransactionRepository transactionRepository;
     private final UserRepository userRepository;
-    private final AccountRepository accountRepository;
-    private final TransferRepository transferRepository;
-    private final HistoricalBalanceService historicalBalanceService;
-    private final LoanPaymentRepository loanPaymentRepository;
+    private final HistoricalBalanceService balances;
+    private final ReportTotalsRepository totals;
+    private static final LocalDate BEGINNING = LocalDate.of(1000, 1, 1);
 
-    public ReportService(TransactionRepository transactionRepository, UserRepository userRepository, AccountRepository accountRepository, TransferRepository transferRepository, HistoricalBalanceService historicalBalanceService, LoanPaymentRepository loanPaymentRepository) {
-        this.transactionRepository = transactionRepository;
-        this.userRepository = userRepository;
-        this.accountRepository = accountRepository;
-        this.transferRepository = transferRepository;
-        this.historicalBalanceService = historicalBalanceService;
-        this.loanPaymentRepository = loanPaymentRepository;
+    public Map<String, BalanceAtDateDTO> getCurrentBalances(String email, Long groupId) {
+        return balances.currentByCurrency(groupIds(email, groupId));
     }
 
-    @Transactional(readOnly = true)
-    public MonthlyReportDTO getMonthlyReport(String userEmail, int month, int year, Long groupId){
-
-        LocalDate startDate = LocalDate.of(year, month, 1);
-        LocalDate endDate = startDate.plusMonths(1).minusDays(1);
-
-        List<Long> groups = groupIds(userEmail, groupId);
-        BigDecimal income = transactionRepository.sumByTypeBetween(groups, CategoryType.INCOME, startDate, endDate);
-        BigDecimal expenses = transactionRepository.sumByTypeBetween(groups, CategoryType.EXPENSE, startDate, endDate);
-        BigDecimal transfersToSavings = transferRepository.getTotalTransfersToTypeByMonth(groups, AccountType.SAVINGS, month, year);
-        BigDecimal transfersFromSavings = transferRepository.getTotalTransfersFromTypeByMonth(groups, AccountType.SAVINGS, month, year);
-        BigDecimal netSavings = transfersToSavings.subtract(transfersFromSavings);
-
-        BigDecimal principal = loanPaymentRepository.sumPrincipal(groups, LoanPaymentKind.INSTALLMENT, startDate, endDate);
-        BigDecimal overpayments = loanPaymentRepository.sumPrincipal(groups, LoanPaymentKind.OVERPAYMENT, startDate, endDate);
-        BigDecimal disbursements = loanPaymentRepository.sumPrincipal(groups, LoanPaymentKind.DISBURSEMENT, startDate, endDate);
-        BigDecimal loanCosts = transactionRepository.getTotalExpensesBySystemCategory(groups, SystemCategory.LOAN_COSTS, startDate, endDate);
-        BigDecimal subsidy = loanPaymentRepository.sumSubsidy(groups, startDate, endDate);
-
-        return MonthlyReportDTO.builder()
-                .month(month)
-                .year(year)
-                .income(income)
-                .expenses(expenses)
-                .transfersToSavings(transfersToSavings)
-                .transfersFromSavings(transfersFromSavings)
-                .netSavingsThisMonth(netSavings)
-                .monthlyBalance(income.subtract(expenses))
-                .loanPrincipalRepaid(principal)
-                .loanOverpayments(overpayments)
-                .loanDisbursements(disbursements)
-                .loanCosts(loanCosts)
-                .loanSubsidy(subsidy)
-                .totalOutflow(expenses.add(principal).add(overpayments))
-                .wealthBuilt(netSavings.add(principal).add(overpayments).subtract(disbursements))
-                .build();
+    public List<BalanceAtDateDTO> getBalanceHistory(String email, int month, int year, int months,
+                                                    Long groupId, String currency) {
+        return balances.history(groupIds(email, groupId), checkedMonth(month, year), months, currency).history();
     }
 
-    /** Raport narastający dla kont grup użytkownika (bez groupId: wszystkich jego grup). */
-    @Transactional(readOnly = true)
-    public CumulativeReportDTO getCumulativeReport(String userEmail, int month, int year, Long groupId) {
-        LocalDate endDate = effectiveDate(checkedMonth(month, year));
-
-        List<Long> groups = groupIds(userEmail, groupId);
-        BigDecimal totalIncome = transactionRepository.sumByTypeUntil(groups, CategoryType.INCOME, endDate);
-        BigDecimal totalExpenses = transactionRepository.sumByTypeUntil(groups, CategoryType.EXPENSE, endDate);
-        BigDecimal totalTransfersToSavings = transferRepository.getCumulativeTransfersToType(groups, AccountType.SAVINGS, endDate);
-        BigDecimal totalTransfersFromSavings = transferRepository.getCumulativeTransfersFromType(groups, AccountType.SAVINGS, endDate);
-        BigDecimal currentAvailableBalance = accountRepository.getTotalAvailableBalance(groups);
-        BigDecimal currentSavingBalance = accountRepository.getTotalBalanceByType(groups, AccountType.SAVINGS);
-        BigDecimal currentInvestmentBalance = accountRepository.getTotalBalanceByType(groups, AccountType.INVESTMENT);
-        BigDecimal currentTotalBalance = accountRepository.getTotalBalance(groups);
-        BalanceAtDateDTO historical = historicalBalanceService.calculate(groups, endDate);
-        BigDecimal currentLiabilities = accountRepository.getTotalBalanceByType(groups, AccountType.LOAN).negate();
-        BigDecimal currentProperty = accountRepository.getTotalBalanceByType(groups, AccountType.PROPERTY);
-        LocalDate since = LocalDate.of(1, 1, 1);
-        BigDecimal totalPrincipal = loanPaymentRepository.sumPrincipal(groups, LoanPaymentKind.INSTALLMENT, since, endDate);
-        BigDecimal totalOverpayments = loanPaymentRepository.sumPrincipal(groups, LoanPaymentKind.OVERPAYMENT, since, endDate);
-        BigDecimal totalLoanCosts = transactionRepository.getTotalExpensesBySystemCategory(groups, SystemCategory.LOAN_COSTS, since, endDate);
-        BigDecimal totalSubsidy = loanPaymentRepository.sumSubsidy(groups, since, endDate);
-
-        return CumulativeReportDTO.builder()
-                .month(month)
-                .year(year)
-                .totalIncome(totalIncome)
-                .totalExpense(totalExpenses)
-                .totalTransfersToSavings(totalTransfersToSavings)
-                .totalTransfersFromSavings(totalTransfersFromSavings)
-                .netTransfersToSavings(totalTransfersToSavings.subtract(totalTransfersFromSavings))
-                .currentAvailableBalance(currentAvailableBalance)
-                .currentSavingsBalance(currentSavingBalance)
-                .currentInvestmentBalance(currentInvestmentBalance)
-                .currentTotalBalance(currentTotalBalance)
-                .theoreticalNetIncome(totalIncome.subtract(totalExpenses))
-                .balanceDate(historical.balanceDate())
-                .balanceCurrency(historical.currency())
-                .totalBalanceAtDate(historical.totalBalance())
-                .savingsBalanceAtDate(historical.savingsBalance())
-                .investmentBalanceAtDate(historical.investmentBalance())
-                .currentAssets(currentTotalBalance.add(currentLiabilities))
-                .currentLiabilities(currentLiabilities)
-                .currentNetWorth(currentTotalBalance)
-                .liabilitiesAtDate(historical.liabilitiesBalance() == null ? BigDecimal.ZERO : historical.liabilitiesBalance().negate())
-                .currentPropertyValue(currentProperty)
-                .currentLiquidNetWorth(currentTotalBalance.add(currentLiabilities).subtract(currentProperty))
-                .propertyAtDate(historical.propertyBalance() == null ? BigDecimal.ZERO : historical.propertyBalance())
-                .totalLoanPrincipalRepaid(totalPrincipal.add(totalOverpayments))
-                .totalLoanOverpayments(totalOverpayments)
-                .totalLoanCosts(totalLoanCosts)
-                .totalLoanSubsidy(totalSubsidy)
-                .theoreticalNetIncome(
-                        totalIncome.subtract(totalExpenses))
-                .build();
+    public MonthlyReportDTO getMonthlyReport(String email, int month, int year, Long groupId, String currency) {
+        List<Long> groups = groupIds(email, groupId);
+        YearMonth period = checkedMonth(month, year);
+        String code = balances.currencyFor(groups, currency);
+        return monthly(period, read(groups, code, period.atDay(1), period.atEndOfMonth()));
     }
 
-    @Transactional(readOnly = true)
-    public ComprehensiveReportDTO getComprehensiveReport(String userEmail, int month, int year, Long groupId) {
+    public CumulativeReportDTO getCumulativeReport(String email, int month, int year, Long groupId, String currency) {
+        List<Long> groups = groupIds(email, groupId);
+        YearMonth period = checkedMonth(month, year);
+        var points = balances.history(groups, period, 1, currency);
+        var selected = points.selected();
+        return cumulative(period, points, read(groups, selected.currency(), BEGINNING, selected.balanceDate()));
+    }
+
+    public ComprehensiveReportDTO getComprehensiveReport(String email, int month, int year, Long groupId,
+                                                         String currency) {
+        List<Long> groups = groupIds(email, groupId);
+        YearMonth period = checkedMonth(month, year);
+        var points = balances.history(groups, period, 1, currency);
+        var selected = points.selected();
+        Totals one = read(groups, selected.currency(), period.atDay(1), period.atEndOfMonth());
+        Totals all = read(groups, selected.currency(), BEGINNING, selected.balanceDate());
         return ComprehensiveReportDTO.builder()
-                .month(month)
-                .year(year)
-                .monthly(getMonthlyReport(userEmail, month, year, groupId))
-                .cumulative(getCumulativeReport(userEmail, month, year, groupId))
+                .month(month).year(year)
+                .balance(selected)
+                .firstFlowDate(all.flows().getFirstDate())
+                .monthly(monthly(period, one))
+                .cumulative(cumulative(period, points, all))
+                .deposits(one.in().getSavings().add(one.in().getInvestments()))
+                .withdrawals(one.out().getSavings().add(one.out().getInvestments()))
                 .build();
     }
 
-    @Transactional(readOnly = true)
-    public List<BalanceAtDateDTO> getBalanceHistory(String userEmail, int month, int year, int months, Long groupId) {
-        YearMonth lastMonth = checkedMonth(month, year);
-        if (months < 1 || months > 36) {
-            throw new IllegalArgumentException("months must be between 1 and 36");
-        }
-        List<Long> groups = groupIds(userEmail, groupId);
-        List<BalanceAtDateDTO> points = new ArrayList<>();
-        for (int i = months - 1; i >= 0; i--) {
-            YearMonth period = lastMonth.minusMonths(i);
-            points.add(historicalBalanceService.calculate(groups, effectiveDate(period)));
-        }
-        return points;
+    private record Totals(ReportTotalsRepository.Flows flows, ReportTotalsRepository.Savings in,
+                          ReportTotalsRepository.Savings out, ReportTotalsRepository.Payments payments) {}
+
+    private Totals read(List<Long> groups, String currency, LocalDate from, LocalDate to) {
+        return new Totals(totals.flows(groups, currency, from, to),
+                totals.incoming(groups, currency, from, to), totals.outgoing(groups, currency, from, to),
+                totals.payments(groups, currency, from, to));
     }
 
-    /** Wszystkie grupy użytkownika albo jedna wybrana (wtedy musi do niej należeć). */
-    private List<Long> groupIds(String userEmail, Long groupId) {
-        User user = userRepository.findByEmail(userEmail).orElseThrow(() -> new UserException(userEmail));
-        if (groupId == null) {
-            return CategoryService.groupIds(user);
-        }
+    private MonthlyReportDTO monthly(YearMonth period, Totals t) {
+        var f = t.flows();
+        var p = t.payments();
+        BigDecimal netSavings = t.in().getSavings().subtract(t.out().getSavings());
+        BigDecimal principal = p.getPrincipal().add(p.getOverpayments());
+        return MonthlyReportDTO.builder()
+                .month(period.getMonthValue()).year(period.getYear())
+                .income(f.getIncome()).expenses(f.getExpenses())
+                .transfersToSavings(t.in().getSavings()).transfersFromSavings(t.out().getSavings())
+                .netSavingsThisMonth(netSavings)
+                .monthlyBalance(f.getIncome().subtract(f.getExpenses()))
+                .loanPrincipalRepaid(p.getPrincipal()).loanOverpayments(p.getOverpayments())
+                .loanDisbursements(p.getDisbursements()).loanCosts(f.getCosts()).loanSubsidy(p.getSubsidy())
+                .totalOutflow(f.getExpenses().add(principal))
+                .wealthBuilt(netSavings.add(principal).subtract(p.getDisbursements()))
+                .build();
+    }
+
+    private CumulativeReportDTO cumulative(YearMonth period, HistoricalBalanceService.ReportBalances points, Totals t) {
+        var h = points.selected();
+        var current = points.current();
+        var f = t.flows();
+        var p = t.payments();
+        return CumulativeReportDTO.builder()
+                .month(period.getMonthValue()).year(period.getYear())
+                .totalIncome(f.getIncome()).totalExpense(f.getExpenses())
+                .totalTransfersToSavings(t.in().getSavings()).totalTransfersFromSavings(t.out().getSavings())
+                .netTransfersToSavings(t.in().getSavings().subtract(t.out().getSavings()))
+                .theoreticalNetIncome(f.getIncome().subtract(f.getExpenses()))
+                .currentAvailableBalance(current.availableBalance())
+                .currentSavingsBalance(current.savingsBalance())
+                .currentInvestmentBalance(current.investmentBalance())
+                .currentTotalBalance(current.totalBalance())
+                .currentAssets(current.totalAssets())
+                .currentLiabilities(current.liabilitiesBalance().negate())
+                .currentNetWorth(current.totalBalance())
+                .currentPropertyValue(current.propertyBalance())
+                .currentLiquidNetWorth(current.liquidBalance())
+                .balanceDate(h.balanceDate()).balanceCurrency(h.currency())
+                .totalBalanceAtDate(h.totalBalance())
+                .savingsBalanceAtDate(h.savingsBalance())
+                .investmentBalanceAtDate(h.investmentBalance())
+                .liabilitiesAtDate(h.liabilitiesBalance().negate())
+                .propertyAtDate(h.propertyBalance())
+                .totalLoanPrincipalRepaid(p.getPrincipal().add(p.getOverpayments()))
+                .totalLoanOverpayments(p.getOverpayments())
+                .totalLoanCosts(f.getCosts()).totalLoanSubsidy(p.getSubsidy())
+                .build();
+    }
+
+    List<Long> groupIds(String email, Long groupId) {
+        User user = userRepository.findByEmail(email).orElseThrow(() -> new UserException(email));
+        if (groupId == null) return CategoryService.groupIds(user);
         if (user.getUserGroups().stream().noneMatch(g -> g.getId().equals(groupId))) {
             throw new AccessDeniedException("No access to this group");
         }
         return List.of(groupId);
     }
 
-    private YearMonth checkedMonth(int month, int year) {
+    YearMonth checkedMonth(int month, int year) {
         if (month < 1 || month > 12 || year < 1 || year > 9999) {
-            throw new IllegalArgumentException(
-                    "Invalid month or year");
+            throw new IllegalArgumentException("Invalid month or year");
         }
-
         YearMonth period = YearMonth.of(year, month);
-
         if (period.isAfter(YearMonth.now())) {
-            throw new IllegalArgumentException(
-                    "Future months are not available in reports");
+            throw new IllegalArgumentException("Future months are not available in reports");
         }
-
         return period;
-    }
-
-    private LocalDate effectiveDate(YearMonth period) {
-        LocalDate endOfMonth = period.atEndOfMonth();
-        LocalDate today = LocalDate.now();
-
-        return endOfMonth.isAfter(today) ? today : endOfMonth;
     }
 }

@@ -10,10 +10,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.LocalDate;
 
-/**
- * Księguje transakcje cykliczne z włączonym „auto”: codziennie rano i zaraz po starcie
- * aplikacji (żeby nadrobić dni, w które aplikacja nie działała).
- */
 @Configuration
 @EnableScheduling
 public class RecurringTransactionScheduler {

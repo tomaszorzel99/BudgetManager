@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Map;
 import java.util.List;
 
 @Service
@@ -72,17 +73,12 @@ public class TransactionService {
         return transactionRepository.save(transaction);
     }
 
-    /** Największa strona listy transakcji. */
     static final int MAX_PAGE_SIZE = 200;
     private static final Sort NEWEST_FIRST = Sort.by(Sort.Order.desc("transactionDate"), Sort.Order.desc("id"));
-    /** Strona transakcji i sumy dla całego filtra. */
-    public record TransactionPage(Page<Transaction> page, List<CurrencyTotalsDTO> totals) {
+    public record TransactionPage(Page<Transaction> page, List<CurrencyTotalsDTO> totals,
+                                  Map<LocalDate, Map<String, BigDecimal>> dailyTotals) {
     }
 
-    /**
-     * Pełna lista (pulpit, raporty we froncie). Bez groupId obejmuje konta wszystkich grup
-     * użytkownika, a nie tylko jego wpisy; mine = true zostawia tylko wpisy zalogowanej osoby.
-     */
     @Transactional(readOnly = true)
     public List<Transaction> getTransactions(
             Long groupId, String userEmail, Integer month, Integer year, CategoryType type, Long categoryId,
@@ -103,7 +99,6 @@ public class TransactionService {
         return transactionRepository.findAll(spec, NEWEST_FIRST);
     }
 
-    /** Lista transakcji po stronach (od najnowszych) z filtrami po stronie serwera. */
     @Transactional(readOnly = true)
     public TransactionPage getTransactionPage(String userEmail, TransactionFilter filter, int page, int size) {
         if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
@@ -123,10 +118,11 @@ public class TransactionService {
         if (filter.q() != null && !filter.q().isBlank()) spec = spec.and(TransactionSpecification.matches(filter.q()));
 
         Page<Transaction> result = transactionRepository.findAll(spec, PageRequest.of(page, size, NEWEST_FIRST));
-        return new TransactionPage(result, transactionRepository.totalsByCurrency(spec));
+        List<LocalDate> dates = result.stream().map(Transaction::getTransactionDate).distinct().toList();
+        return new TransactionPage(result, transactionRepository.totalsByCurrency(spec),
+                transactionRepository.dailyTotals(spec, dates));
     }
 
-    /** Konta jednej grupy (użytkownik musi do niej należeć) albo wszystkich jego grup; opcjonalnie tylko jego wpisy. */
     private static Specification<Transaction> scope(User user, Long groupId, boolean mine) {
         if (groupId != null && user.getUserGroups().stream().noneMatch(g -> g.getId().equals(groupId))) {
             throw new AccessDeniedException("No access to this group");
@@ -174,6 +170,9 @@ public class TransactionService {
             validateCategory(category, subcategory, transaction.getType(), account);
         }
         if (request.getAmount() != null) {
+            if (transaction.getType() == CategoryType.ADJUSTMENT && transaction.getAmount().signum() < 0) {
+                throw new ConflictException("Ujemną korektę zmień przez ponowne uzgodnienie salda konta.");
+            }
             requirePositive(request.getAmount());
             applyBalanceChange(account, transaction.getType(), request.getAmount().subtract(transaction.getAmount()));
         }
@@ -183,10 +182,6 @@ public class TransactionService {
         return transactionRepository.save(transaction);
     }
 
-    /**
-     * Transakcję zmienia lub usuwa jej autor albo właściciel grupy konta. Pozostali członkowie
-     * grupy ją widzą, ale nie mogą jej zmienić; osoba spoza grupy dostaje ten sam błąd co dotąd.
-     */
     private Transaction editableTransaction(Long id, Long userId) {
         Transaction transaction = transactionRepository.findById(id)
                 .orElseThrow(() -> new AccessDeniedException("No access to this transaction"));
@@ -201,7 +196,6 @@ public class TransactionService {
         return transaction;
     }
 
-    /** Odsetki i opłaty ze spłaty kredytu zmienia się razem ze spłatą, inaczej rozjechałyby się salda. */
     private void rejectLoanPaymentPart(Long transactionId) {
         if (transactionRepository.isPartOfLoanPayment(transactionId)) {
             throw new ConflictException("This transaction is part of a loan payment; edit or delete the payment in the Loans section");
@@ -226,7 +220,6 @@ public class TransactionService {
                 .orElseThrow(() -> new SubcategoryException(subcategoryId));
     }
 
-    /** Po zmianie kategorii stara podkategoria, która do niej nie pasuje, jest zdejmowana. */
     private Subcategory resolveSubcategory(Subcategory current, Category category, Long subcategoryId, boolean clear) {
         if (clear) {
             return null;
@@ -240,10 +233,6 @@ public class TransactionService {
         return current;
     }
 
-    /**
-     * Typ kategorii musi pasować do transakcji; podkategoria (jeśli jest) musi należeć do kategorii;
-     * obie muszą być systemowe albo z grupy konta.
-     */
     private void validateCategory(Category category, Subcategory subcategory, CategoryType type, Account account) {
         if (category.getType() != type
                 || (subcategory != null && !subcategory.getCategory().getId().equals(category.getId()))) {
@@ -262,17 +251,17 @@ public class TransactionService {
     }
 
 
-private void applyBalanceChange(Account account, CategoryType type, BigDecimal amount) {
-    BigDecimal delta = type.signed(amount);
-    BigDecimal after = account.getBalance().add(delta);
-    if (account.isLiability() && after.signum() > 0) {
-        throw new IllegalArgumentException("Loan balance cannot become positive (remaining debt: "
-                + account.getBalance().negate() + ")");
+    private void applyBalanceChange(Account account, CategoryType type, BigDecimal amount) {
+        BigDecimal delta = type.signed(amount);
+        BigDecimal after = account.getBalance().add(delta);
+        if (account.isLiability() && after.signum() > 0) {
+            throw new IllegalArgumentException("Loan balance cannot become positive (remaining debt: "
+                    + account.getBalance().negate() + ")");
+        }
+        account.setBalance(after);
     }
-    account.setBalance(after);
-}
 
-private void updateExistingTransactionWithPatch(Transaction existingTransaction, UpdateTransactionRequest request) {
+    private void updateExistingTransactionWithPatch(Transaction existingTransaction, UpdateTransactionRequest request) {
         if (request.getAmount() != null) existingTransaction.setAmount(request.getAmount());
         if (request.getDescription() != null) existingTransaction.setDescription(request.getDescription());
         if (request.getTransactionDate() != null) existingTransaction.setTransactionDate(request.getTransactionDate());

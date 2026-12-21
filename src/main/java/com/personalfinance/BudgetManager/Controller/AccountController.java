@@ -1,7 +1,9 @@
 package com.personalfinance.BudgetManager.Controller;
 
 import com.personalfinance.BudgetManager.Controller.DTO.CustomUserDetails;
+import com.personalfinance.BudgetManager.DTO.ReconcileAccountRequest;
 import com.personalfinance.BudgetManager.DTO.AccountDTO;
+import com.personalfinance.BudgetManager.DTO.AccountHistoryPageDTO;
 import com.personalfinance.BudgetManager.DTO.AccountHistoryDTO;
 import com.personalfinance.BudgetManager.DTO.CreateAccountRequest;
 import com.personalfinance.BudgetManager.DTO.UpdateAccountRequest;
@@ -35,6 +37,15 @@ public class AccountController {
         this.accountHistoryService = accountHistoryService;
     }
 
+    @GetMapping("/{id}/history/page")
+    public AccountHistoryPageDTO historyPage(@PathVariable Long id,
+                                             @RequestParam(defaultValue = "all") String period,
+                                             @RequestParam(defaultValue = "0") int page,
+                                             @RequestParam(defaultValue = "50") int size,
+                                             @AuthenticationPrincipal CustomUserDetails user) {
+        return accountHistoryService.page(id, user.getId(), period, page, size);
+    }
+
     @GetMapping("/{id}/history")
     public ResponseEntity<AccountHistoryDTO> getAccountHistory(@PathVariable Long id,
                                                                @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -62,6 +73,28 @@ public class AccountController {
     public ResponseEntity<AccountDTO> updateAccount(@PathVariable Long id, @Valid @RequestBody UpdateAccountRequest request) {
         Account updatedAccount = accountService.updateAccount(id, request);
         return ResponseEntity.ok().body(accountMapper.convertToDTO(updatedAccount));
+    }
+
+    @PostMapping("/{id}/reconcile/preview")
+    public ResponseEntity<AccountService.ReconciliationPreview> previewReconciliation(
+            @PathVariable Long id, @Valid @RequestBody ReconcileAccountRequest request,
+            @AuthenticationPrincipal CustomUserDetails user) {
+        return ResponseEntity.ok(accountService.previewReconciliation(id, user.getId(), request));
+    }
+
+    @PostMapping("/{id}/reconcile")
+    public ResponseEntity<Void> reconcile(@PathVariable Long id,
+                                          @Valid @RequestBody ReconcileAccountRequest request,
+                                          @AuthenticationPrincipal CustomUserDetails user) {
+        accountService.reconcile(id, user.getId(), request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/value/preview")
+    public AccountService.Valuation previewValue(@PathVariable Long id,
+                                                 @Valid @RequestBody PropertyValueRequest request,
+                                                 @AuthenticationPrincipal CustomUserDetails user) {
+        return accountService.previewValue(id, user.getId(), request);
     }
 
     @PostMapping("/{id}/value")

@@ -1,6 +1,7 @@
 package com.personalfinance.BudgetManager.Controller;
 
 import com.personalfinance.BudgetManager.Controller.DTO.CustomUserDetails;
+import com.personalfinance.BudgetManager.DTO.PlanningDTO;
 import com.personalfinance.BudgetManager.DTO.BudgetDTO;
 import com.personalfinance.BudgetManager.DTO.CreateBudgetRequest;
 import com.personalfinance.BudgetManager.DTO.UpdateBudgetRequest;
@@ -28,6 +29,22 @@ public class BudgetController {
                                                       @RequestParam(required = false) Integer year,
                                                       @AuthenticationPrincipal CustomUserDetails user) {
         return ResponseEntity.ok(budgetService.getBudgets(user.getId(), month, year));
+    }
+
+    @GetMapping("/summary")
+    public PlanningDTO.BudgetSummary summary(@RequestParam String currency,
+                                             @RequestParam(required = false) Integer month,
+                                             @RequestParam(required = false) Integer year,
+                                             @AuthenticationPrincipal CustomUserDetails user) {
+        return budgetService.summary(user.getId(), month, year, currency);
+    }
+
+    @GetMapping("/suggestions")
+    public PlanningDTO.Suggestions suggestions(@RequestParam String currency,
+                                               @RequestParam(required = false) Integer month,
+                                               @RequestParam(required = false) Integer year,
+                                               @AuthenticationPrincipal CustomUserDetails user) {
+        return budgetService.suggestions(user.getId(), month, year, currency);
     }
 
     @PostMapping

@@ -20,5 +20,8 @@ public record SavingsGoalDTO(
         String accountName,
         String color,
         boolean completed,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        boolean linked,
+        int goalsOnAccount,
+        boolean overdue) {
 }

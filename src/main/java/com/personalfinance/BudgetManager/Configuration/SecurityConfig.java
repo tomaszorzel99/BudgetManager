@@ -56,6 +56,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/",
                                 "/index.html",
+                                "/indexClaude.html",
                                 "/index-stary.html",
 
                                 "/favicon.ico",

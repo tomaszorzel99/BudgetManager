@@ -16,7 +16,6 @@ import org.springframework.stereotype.Service;
 import java.util.Comparator;
 import java.util.UUID;
 
-@Slf4j
 @Service
 public class UserService {
 
@@ -59,7 +58,6 @@ public class UserService {
         userRepository.save(user);
     }
 
-    /** Grupy usuwanej osoby przechodzą na aktywnego członka z najniższym id (albo zostają bez właściciela). */
     private static void handOverOwnedGroups(User leaving) {
         for (UserGroup group : leaving.getUserGroups()) {
             if (!group.isOwnedBy(leaving.getId())) {

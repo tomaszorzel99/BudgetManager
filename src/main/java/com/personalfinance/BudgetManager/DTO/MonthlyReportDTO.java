@@ -25,4 +25,12 @@ public class MonthlyReportDTO {
     private BigDecimal loanSubsidy;
     private BigDecimal totalOutflow;
     private BigDecimal wealthBuilt;
+
+    public BigDecimal getSavingsRate() {
+        return FinancialAnalyticsDTO.percent(monthlyBalance, income);
+    }
+
+    public BigDecimal getPrincipalRepaidTotal() {
+        return loanPrincipalRepaid.add(loanOverpayments);
+    }
 }

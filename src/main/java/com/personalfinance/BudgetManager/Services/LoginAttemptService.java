@@ -7,12 +7,6 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Prosty limit nieudanych logowań trzymany w pamięci.
- * Klucz to np. "email:jan@x.pl" albo "ip:203.0.113.5".
- * Po przekroczeniu limitu klucz jest blokowany do końca 15-minutowego okna.
- * Uwaga: licznik znika po restarcie i nie jest współdzielony między instancjami.
- */
 @Component
 public class LoginAttemptService {
 

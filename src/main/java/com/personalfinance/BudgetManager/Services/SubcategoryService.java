@@ -37,10 +37,6 @@ public class SubcategoryService {
         this.userService = userService;
     }
 
-    /**
-     * Podkategoria należy do grupy swojej kategorii. Pod kategorią systemową (np. „Korekta salda”)
-     * należy do grupy wskazanej w żądaniu albo jedynej grupy użytkownika.
-     */
     @Transactional
     public Subcategory createSubcategory(CreateSubcategoryRequest request){
         User user = userService.getCurrentUser();
@@ -57,7 +53,6 @@ public class SubcategoryService {
         return subcategoryRepository.save(subcategory);
     }
 
-    /** Podkategorie systemowe i podkategorie grup zalogowanego użytkownika. */
     @Transactional(readOnly = true)
     public List<Subcategory> getAllSubcateries() {
         return subcategoryRepository.findVisible(CategoryService.groupIds(userService.getCurrentUser()));
@@ -80,11 +75,6 @@ public class SubcategoryService {
         return subcategoryRepository.save(subcategory);
     }
 
-    /**
-     * Przenosi podkategorię do innej kategorii tego samego typu i tej samej grupy (albo do kategorii
-     * systemowej). Transakcje i stałe wydatki z tą podkategorią przechodzą razem z nią, żeby kategoria
-     * i podkategoria wpisu dalej do siebie pasowały.
-     */
     private void moveToCategory(User user, Subcategory subcategory, Long targetCategoryId) {
         Category target = visibleCategory(user, targetCategoryId);
         if (target.getType() != subcategory.getCategory().getType()) {
@@ -104,7 +94,6 @@ public class SubcategoryService {
         subcategoryRepository.delete(subcategory);
     }
 
-    /** Kategoria systemowa albo kategoria grupy użytkownika; innych „nie ma” (404). */
     private Category visibleCategory(User user, Long categoryId) {
         Category category = categoryRepository.findById(categoryId)
                 .orElseThrow(() -> new CategoryException(categoryId));
@@ -115,7 +104,6 @@ public class SubcategoryService {
         return category;
     }
 
-    /** Podkategoria z grupy użytkownika; systemowe są wspólne, więc nikt ich nie zmienia. */
     private Subcategory editableSubcategory(User user, Long id) {
         Subcategory subcategory = subcategoryRepository.findById(id).orElseThrow(() -> new SubcategoryException(id));
         if (subcategory.isSystem()) {

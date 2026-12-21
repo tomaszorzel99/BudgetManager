@@ -20,7 +20,6 @@ import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
 import java.util.*;
 
-/** Eksport transakcji (CSV) oraz transakcji, przelewów i podsumowania miesięcznego (Excel). */
 @Service
 public class ExportService {
 
@@ -52,11 +51,11 @@ public class ExportService {
             sb.append(t.getTransactionDate()).append(';')
                     .append(csv(TYPE_PL.getOrDefault(t.getType(), t.getType().name()))).append(';')
                     .append(csv(t.getCategory().getName())).append(';')
-                    .append(csv(t.getSubcategory().getName())).append(';')
+                    .append(csv(subcategoryName(t))).append(';')
                     .append(csv(t.getDescription())).append(';')
                     .append(csv(t.getAccount().getName())).append(';')
                     .append(csv(upper(t.getAccount().getCurrency()))).append(';')
-                    .append(money.format(signed(t))).append(';')
+                    .append(money.format(t.signedAmount())).append(';')
                     .append(csv(t.getUser().getName())).append("\r\n");
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
@@ -67,13 +66,12 @@ public class ExportService {
         List<Transaction> transactions = findTransactions(userId, from, to, groupId);
 
         List<Object[]> txRows = new ArrayList<>();
-        // klucz: yyyy-MM|waluta -> [przychody, wydatki]
         Map<String, BigDecimal[]> monthly = new TreeMap<>(Comparator.reverseOrder());
         for (Transaction t : transactions) {
             String currency = upper(t.getAccount().getCurrency());
             txRows.add(new Object[]{t.getTransactionDate(), TYPE_PL.getOrDefault(t.getType(), t.getType().name()),
-                    t.getCategory().getName(), t.getSubcategory().getName(), t.getDescription(),
-                    t.getAccount().getName(), currency, signed(t), t.getUser().getName()});
+                    t.getCategory().getName(), subcategoryName(t), t.getDescription(),
+                    t.getAccount().getName(), currency, t.signedAmount(), t.getUser().getName()});
             if (t.getType() == CategoryType.INCOME || t.getType() == CategoryType.EXPENSE) {
                 String key = t.getTransactionDate().toString().substring(0, 7) + "|" + currency;
                 BigDecimal[] sums = monthly.computeIfAbsent(key, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
@@ -92,7 +90,7 @@ public class ExportService {
         });
 
         List<Object[]> trRows = new ArrayList<>();
-        for (Transfer t : findTransfers(userId, from, to)) {
+        for (Transfer t : findTransfers(userId, from, to, groupId)) {
             trRows.add(new Object[]{t.getTransferDate(), t.getFromAccount().getName(), t.getToAccount().getName(),
                     t.getAmount(), upper(t.getFromAccount().getCurrency()), t.getReceivedAmount(),
                     upper(t.getToAccount().getCurrency()), t.getExchangeRate(), t.getDescription()});
@@ -140,7 +138,11 @@ public class ExportService {
         return transactionRepository.findAll(spec, Sort.by(Sort.Direction.DESC, "transactionDate", "id"));
     }
 
-    private List<Transfer> findTransfers(Long userId, LocalDate from, LocalDate to) {
+    private List<Transfer> findTransfers(Long userId, LocalDate from, LocalDate to, Long groupId) {
+        // findTransactions sprawdziło członkostwo. Jak na liście przelewów, liczą się obie strony.
+        if (groupId != null) {
+            return transferRepository.findVisible(List.of(groupId), null, null, from, to);
+        }
         List<Transfer> transfers = (from != null || to != null)
                 ? transferRepository.findByUserAndDateBetween(userId,
                 from != null ? from : LocalDate.of(1900, 1, 1), to != null ? to : LocalDate.of(9999, 12, 31))
@@ -157,19 +159,14 @@ public class ExportService {
     }
 
 
-    private static BigDecimal signed(Transaction t) {
-        return t.getType() == CategoryType.EXPENSE ? t.getAmount().negate() : t.getAmount();
-    }
-
     private static String subcategoryName(Transaction t) {
-            return t.getSubcategory() != null ? t.getSubcategory().getName() : null;
-        }
+        return t.getSubcategory() == null ? "" : t.getSubcategory().getName();
+    }
 
     private static String upper(String s) {
         return s == null ? "" : s.toUpperCase(Locale.ROOT);
     }
 
-    /** Pole CSV ze średnikiem jako separatorem; blokuje formuły (CSV injection). */
     static String csv(String value) {
         if (value == null) return "";
         String v = value;

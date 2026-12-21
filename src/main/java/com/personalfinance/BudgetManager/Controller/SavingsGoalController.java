@@ -1,6 +1,7 @@
 package com.personalfinance.BudgetManager.Controller;
 
 import com.personalfinance.BudgetManager.Controller.DTO.CustomUserDetails;
+import com.personalfinance.BudgetManager.DTO.PlanningDTO;
 import com.personalfinance.BudgetManager.DTO.CreateSavingsGoalRequest;
 import com.personalfinance.BudgetManager.DTO.GoalContributionRequest;
 import com.personalfinance.BudgetManager.DTO.SavingsGoalDTO;
@@ -27,6 +28,11 @@ public class SavingsGoalController {
     @GetMapping
     public ResponseEntity<List<SavingsGoalDTO>> getGoals(@AuthenticationPrincipal CustomUserDetails user) {
         return ResponseEntity.ok(goalService.getGoals(user.getId()));
+    }
+
+    @GetMapping("/summary")
+    public PlanningDTO.Goals summary(@RequestParam String currency, @AuthenticationPrincipal CustomUserDetails user) {
+        return goalService.summary(user.getId(), currency);
     }
 
     @PostMapping
